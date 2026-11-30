@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS settlements (
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
     settled_by   INTEGER NOT NULL,
     created_at   TEXT NOT NULL,
+    kind         TEXT NOT NULL DEFAULT 'settle',  -- 'settle' (clears a balance) or 'payment'
     CHECK (from_user_id <> to_user_id)
 );
 
@@ -146,6 +147,21 @@ CREATE TABLE IF NOT EXISTS shared_recurring_participants (
 
 CREATE INDEX IF NOT EXISTS idx_shared_recurring_participants_rule
     ON shared_recurring_participants(rule_id);
+
+-- Recurring payments from one user to another. User ids are deliberately not foreign keys.
+CREATE TABLE IF NOT EXISTS payment_recurring (
+    id           INTEGER PRIMARY KEY,
+    payer_id     INTEGER NOT NULL,
+    payee_id     INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+    every_n      INTEGER NOT NULL DEFAULT 1,
+    unit         TEXT NOT NULL CHECK (unit IN ('day', 'week', 'month')),
+    start_date   TEXT NOT NULL,           -- occurrence number 0
+    generated    INTEGER NOT NULL DEFAULT 0,
+    active       INTEGER NOT NULL DEFAULT 1,
+    last_error   TEXT,                    -- why the rule was paused, if it was
+    CHECK (payer_id <> payee_id)
+);
 """
 
 
@@ -168,6 +184,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
             key = (row["user_id"], row["parent_id"])
             counters[key] = counters.get(key, 0) + 1
             conn.execute("UPDATE categories SET sort_order = ? WHERE id = ?", (counters[key], row["id"]))
+
+    settlement_columns = {row["name"] for row in conn.execute("PRAGMA table_info(settlements)")}
+    if "kind" not in settlement_columns:
+        conn.execute("ALTER TABLE settlements ADD COLUMN kind TEXT NOT NULL DEFAULT 'settle'")
 
     # Transactions filed directly on a top-level category move to its 'Other' subcategory.
     for row in conn.execute(

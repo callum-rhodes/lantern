@@ -487,6 +487,41 @@ def settle_balance(user_id: int, other_id: int, expected_cents: int) -> int:
         return int(cur.lastrowid)
 
 
+def record_payment(
+    conn: sqlite3.Connection, payer_id: int, payee_id: int, amount_cents: int, created_at: str
+) -> int:
+    """Insert a payment (a settlement of kind 'payment') on an open connection; return its id.
+
+    Used by ``send_payment`` and by recurring payments (which pass the due date as
+    ``created_at``). The balance changes by exactly ``amount_cents``; paying more than is
+    owed simply flips it.
+    """
+    if not _is_int(amount_cents) or amount_cents <= 0:
+        raise DataError("The amount must be greater than zero.")
+    if payer_id == payee_id:
+        raise DataError("You can't pay yourself.")
+    known = {r["id"] for r in conn.execute(
+        "SELECT id FROM users WHERE id IN (?, ?)", (payer_id, payee_id))}
+    if known != {payer_id, payee_id}:
+        raise DataError("That user no longer exists.")
+    cur = conn.execute(
+        "INSERT INTO settlements(from_user_id, to_user_id, amount_cents, settled_by, created_at, kind) "
+        "VALUES (?, ?, ?, ?, ?, 'payment')",
+        (payer_id, payee_id, amount_cents, payer_id, created_at),
+    )
+    return int(cur.lastrowid)
+
+
+def send_payment(user_id: int, other_id: int, amount_cents: int) -> int:
+    """Record that ``user_id`` sent ``amount_cents`` to ``other_id``; return the entry's id.
+
+    Takes effect immediately, any positive amount. Either party can delete it later
+    (``delete_settlement``), which brings the old balance back.
+    """
+    with connect() as conn:
+        return record_payment(conn, user_id, other_id, amount_cents, _now())
+
+
 def delete_settlement(user_id: int, settlement_id: int) -> None:
     """Delete a settlement entry (either party). The previous balance comes back."""
     with connect() as conn:
@@ -502,7 +537,7 @@ def list_settlements(user_id: int) -> list[dict[str, Any]]:
     """Settlements this user is part of, newest first, with names."""
     with connect() as conn:
         items = all_rows(conn.execute(
-            "SELECT id, from_user_id, to_user_id, amount_cents, settled_by, created_at "
+            "SELECT id, from_user_id, to_user_id, amount_cents, settled_by, created_at, kind "
             "FROM settlements WHERE from_user_id = ? OR to_user_id = ? ORDER BY created_at DESC, id DESC",
             (user_id, user_id),
         ))

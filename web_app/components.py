@@ -18,7 +18,7 @@ from typing import Any
 
 from nicegui import app, ui
 
-from db import DataError, users, settings, transactions, rates, shared_recurring
+from db import DataError, users, settings, transactions, rates, shared_recurring, payment_recurring
 from web_app import state
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -28,7 +28,7 @@ APP_TITLE = "Lantern"
 LOGO_SVG = (STATIC_DIR / "lantern.svg").read_text(encoding="utf-8")
 NAV_LINKS_MAIN: list[tuple[str, str, str]] = [
     ("Overview", "/", "bar_chart"),
-    ("Add Transactions", "/transactions", "add"),
+    ("Transactions", "/transactions", "add"),
     ("Shared Balances", "/shared", "group"),
 ]
 NAV_LINKS_OTHER: list[tuple[str, str, str]] = [
@@ -435,10 +435,12 @@ async def build_layout(active: str) -> PageContext | None:
     if user is None:
         _build_login(user_list)
         return None
-    try:
-        shared_recurring.generate_due(user["id"])  # anyone in a shared rule's split can trigger it
-    except DataError as exc:
-        notify_error(exc)
+    # Anyone in a shared rule's split (or on either side of a payment rule) can trigger it.
+    for generate in (shared_recurring.generate_due, payment_recurring.generate_due):
+        try:
+            generate(user["id"])
+        except DataError as exc:
+            notify_error(exc)
 
     status = await rates.ensure_rates_async()
     ctx = PageContext(user=user, display=state.get_display(status), status=status)

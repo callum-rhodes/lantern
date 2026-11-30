@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 from typing import Any
 
-from db import categories, shared_transactions
+from db import categories, payment_recurring, shared_transactions
 from db.core import DataError, all_rows, connect, one_row
 
 MIN_PASSWORD_LENGTH = 4
@@ -136,8 +136,10 @@ def delete_user(user_id: int) -> None:
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
             raise DataError("User not found.")
         shared_transactions.ensure_can_leave(conn, user_id)
+        payment_recurring.ensure_can_leave(conn, user_id)
         # Their personal copies are deleted below, so unlink them from the shared records first.
         conn.execute("UPDATE shared_participants SET transaction_id = NULL WHERE user_id = ?", (user_id,))
+        payment_recurring.delete_for_user(conn, user_id)  # only inactive rules get this far
         conn.execute("DELETE FROM pending_transactions WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM recurring WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM transactions WHERE user_id = ?", (user_id,))

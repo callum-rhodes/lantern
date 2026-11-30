@@ -12,7 +12,8 @@ users               users and passwords
 categories          categories and subcategories
 transactions        transactions and CSV-import helpers
 recurring           recurring rules and pending items
-shared_transactions shared transactions, balances, settlements
+shared_transactions shared transactions, balances, settlements, payments
+payment_recurring   recurring payments between users
 reports             overview-page aggregations
 rates               exchange-rate cache table
 backups             backup files and restore

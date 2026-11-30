@@ -12,13 +12,14 @@ amount that was on screen, and fails with "balance changed" if it has moved sinc
 """
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import plotly.graph_objects as go
 from nicegui import app, ui
 
 from web_app import components
-from db import DataError, shared_transactions, rates
+from db import DataError, payment_recurring, shared_transactions, rates, users
 
 TABLE_COLUMNS = [
     {"name": "date", "label": "Date", "field": "date", "align": "left"},
@@ -53,6 +54,16 @@ ACTIONS_SLOT = """
 """
 
 
+UNIT_OPTIONS = {"day": "days", "week": "weeks", "month": "months"}
+
+
+def _schedule_text(rule: dict[str, Any]) -> str:
+    n, unit = rule["every_n"], rule["unit"]
+    if n == 1:
+        return {"day": "Daily", "week": "Weekly", "month": "Monthly"}[unit]
+    return f"Every {n} {UNIT_OPTIONS[unit]}"
+
+
 @ui.page("/shared")
 async def shared_page() -> None:
     """Render the Shared Transactions page."""
@@ -66,6 +77,7 @@ async def shared_page() -> None:
     def refresh_all() -> None:
         balances_card.refresh()
         balance_chart.refresh()
+        recurring_card.refresh()
         activity.refresh()
 
     # ---- balances ----------------------------------------------------------------
@@ -165,6 +177,153 @@ async def shared_page() -> None:
                 .classes("text-caption text-grey-7")
             ui.plotly(fig).classes("w-full")
 
+    # ---- payments ----------------------------------------------------------------
+    others = {u["id"]: u["name"] for u in users.list_users() if u["id"] != user_id}
+
+    def _amount_cents(field: ui.number) -> int:
+        """Cents from an amount box (entered in the base currency, as a positive number)."""
+        if field.value is None:
+            raise DataError("Please enter an amount.")
+        cents = rates.amount_to_cents(field.value)
+        if cents <= 0:
+            raise DataError("The amount must be greater than zero.")
+        return cents
+
+    def send_payment_card() -> None:
+        with ui.card().classes("w-full"):
+            ui.label("Send payment").classes("text-h6")
+            if not others:
+                components.info_message("Add another user first (header, person icon).", "group")
+                return
+            ui.label(
+                f"Record money you have sent to another user, in {ctx.base_currency} (your base "
+                "currency). Your balance with them changes straight away. Any amount is fine: "
+                "paying more than you owe leaves them owing you."
+            ).classes("text-caption text-grey-7")
+            with ui.row().classes("w-full items-start gap-4"):
+                to = ui.select(others, value=next(iter(others)), label="Send to").classes("w-48")
+                amount = ui.number(f"Amount ({ctx.base_currency})", step=0.01, format="%.2f", min=0)
+                repeat = ui.switch("Make recurring")
+            with ui.row().classes("items-center gap-4").bind_visibility_from(repeat, "value"):
+                first = ui.input("First date", value=date.today().isoformat()).props("type=date")
+                ui.label("Repeat every")
+                every = ui.number(value=1, min=1, step=1, precision=0).classes("w-24")
+                unit = ui.select(UNIT_OPTIONS, value="month").classes("w-32")
+            ui.label("Each payment is recorded once its date has passed.") \
+                .classes("text-caption text-grey-7").bind_visibility_from(repeat, "value")
+
+            def send() -> None:
+                try:
+                    cents = _amount_cents(amount)
+                    if repeat.value:
+                        payment_recurring.add_payment_recurring(
+                            user_id, to.value, (first.value or "").strip(), cents,
+                            int(every.value or 0), unit.value)
+                        payment_recurring.generate_due(user_id)  # a first date in the past is due now
+                        message = "Recurring payment created."
+                    else:
+                        shared_transactions.send_payment(user_id, to.value, cents)
+                        message = (f"Sent {rates.format_money(cents, ctx.base_currency)} "
+                                   f"to {others[to.value]}.")
+                except DataError as exc:
+                    components.notify_error(exc)
+                    return
+                amount.value = None
+                ui.notify(message, type="positive")
+                refresh_all()
+
+            ui.button(on_click=send, icon="send").bind_text_from(
+                repeat, "value", lambda on: "Create recurring payment" if on else "Send payment")
+
+    def rule_dialog(rule: dict[str, Any]) -> None:
+        dialog = components.new_dialog()
+        with dialog, ui.card().classes("w-96 gap-3"):
+            ui.label("Edit recurring payment").classes("text-h6")
+            to = ui.select(others, value=rule["payee_id"], label="Send to").classes("w-full")
+            amount = ui.number(f"Amount ({ctx.base_currency})", value=rule["amount_cents"] / 100,
+                               step=0.01, format="%.2f", min=0).classes("w-full")
+            next_date = ui.input("Next date", value=rule["next_date"]).props("type=date") \
+                .classes("w-full")
+            with ui.row().classes("items-center gap-4"):
+                ui.label("Repeat every")
+                every = ui.number(value=rule["every_n"], min=1, step=1, precision=0).classes("w-24")
+                unit = ui.select(UNIT_OPTIONS, value=rule["unit"]).classes("w-32")
+
+            def save() -> None:
+                try:
+                    payment_recurring.update_payment_recurring(
+                        user_id, rule["id"], to.value, (next_date.value or "").strip(),
+                        _amount_cents(amount), int(every.value or 0), unit.value)
+                    payment_recurring.generate_due(user_id)
+                except DataError as exc:
+                    components.notify_error(exc)
+                    return
+                dialog.close()
+                refresh_all()
+
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Save", on_click=save)
+        dialog.open()
+
+    def toggle_rule(rule: dict[str, Any]) -> None:
+        resuming = not rule["active"]
+        try:
+            payment_recurring.set_payment_recurring_active(user_id, rule["id"], resuming)
+            if resuming:  # retry straight away so a still-broken rule says why
+                payment_recurring.generate_due(user_id)
+        except DataError as exc:
+            components.notify_error(exc)
+            return
+        refresh_all()
+
+    def delete_rule(rule: dict[str, Any]) -> None:
+        def do_delete() -> None:
+            payment_recurring.delete_payment_recurring(user_id, rule["id"])
+            refresh_all()
+
+        components.confirm_dialog(
+            "Delete recurring payment",
+            "Delete this rule? Payments it already recorded are kept.", "Delete", do_delete)
+
+    @ui.refreshable
+    def recurring_card() -> None:
+        rules = payment_recurring.list_payment_recurring(user_id)
+        with ui.card().classes("w-full"):
+            ui.label("Recurring payments").classes("text-h6")
+            if not rules:
+                components.info_message(
+                    "No recurring payments yet. Turn on 'Make recurring' above.", "event_repeat")
+                return
+            for rule in rules:
+                mine = rule["payer_id"] == user_id
+                if rule["active"]:
+                    status = f"Next: {rule['next_date']}"
+                else:
+                    status = "Paused" if rule["last_error"] else "Stopped"
+                with ui.row().classes("w-full items-center gap-4"):
+                    with ui.column().classes("grow gap-0"):
+                        ui.label(f"To {rule['payee_name']}" if mine else f"From {rule['payer_name']}") \
+                            .classes("" if rule["active"] else "text-grey-6")
+                        if mine and rule["last_error"]:
+                            ui.label(f"Paused: {rule['last_error']}").classes("text-caption text-negative")
+                    ui.label(_schedule_text(rule)).classes("w-36")
+                    ui.label(status).classes("w-36")
+                    ui.label(money(rule["amount_cents"])).classes(
+                        f"w-28 text-right {'text-negative' if mine else 'text-positive'}")
+                    if mine:
+                        ui.button(icon="edit", on_click=lambda _, r=rule: rule_dialog(r)) \
+                            .props("flat round dense").tooltip("Edit")
+                        ui.button(icon="pause" if rule["active"] else "play_arrow",
+                                  on_click=lambda _, r=rule: toggle_rule(r)) \
+                            .props("flat round dense").tooltip("Stop" if rule["active"] else "Resume")
+                        ui.button(icon="delete", on_click=lambda _, r=rule: delete_rule(r)) \
+                            .props("flat round dense").tooltip("Delete")
+                    else:
+                        ui.label("").classes("w-32")  # keeps the columns lined up
+            ui.label("Payments are recorded automatically once their date has passed. "
+                     "Only the person paying can change a rule.").classes("text-caption text-grey-7")
+
     # ---- activity ----------------------------------------------------------------
     def _people_text(item: dict[str, Any]) -> str:
         lines = []
@@ -193,6 +352,18 @@ async def shared_page() -> None:
         }
 
     def _settlement_row(item: dict[str, Any]) -> dict[str, Any]:
+        if item["kind"] == "payment":
+            sender = "you" if item["from_user_id"] == user_id else item["from_name"]
+            who = "You" if item["from_user_id"] == user_id else item["from_name"]
+            whom = "you" if item["to_user_id"] == user_id else item["to_name"]
+            return {
+                "key": f"p{item['id']}", "date": item["created_at"][:10],
+                "description": f"{who} paid {whom} {money(item['amount_cents'])}",
+                "total": money(item["amount_cents"]), "participants": f"Sent by {sender}",
+                "status": "Payment", "status_class": "text-grey-7",
+                "has_details": False, "can_delete": True,
+                "_sort": (item["created_at"][:10], item["created_at"], item["id"]),
+            }
         other = item["to_name"] if item["from_user_id"] == user_id else item["from_name"]
         by = "you" if item["settled_by"] == user_id else item["settled_by_name"]
         return {
@@ -243,14 +414,16 @@ async def shared_page() -> None:
         if item is None:
             return
         if row_key.startswith("p"):
+            what = "payment" if item["kind"] == "payment" else "settlement"
+
             def do_delete() -> None:
                 shared_transactions.delete_settlement(user_id, item["id"])
-                ui.notify("Settlement deleted. The previous balance is back.", type="positive")
+                ui.notify(f"{what.capitalize()} deleted. The previous balance is back.", type="positive")
                 refresh_all()
 
             components.confirm_dialog(
-                "Delete settlement",
-                f"Delete this settlement of {money(item['amount_cents'])}? "
+                f"Delete {what}",
+                f"Delete this {what} of {money(item['amount_cents'])}? "
                 "The balance between you goes back to what it was before.",
                 "Delete", do_delete)
             return
@@ -298,4 +471,8 @@ async def shared_page() -> None:
         ui.label("Shared Transactions").classes("text-h5")
         balances_card()
         balance_chart()
+        send_payment_card()
+        recurring_card()
         activity()
+        for message in payment_recurring.paused_notices(user_id):
+            ui.notify(message, type="warning", close_button=True, timeout=0)
