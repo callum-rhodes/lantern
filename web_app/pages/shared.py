@@ -229,6 +229,7 @@ async def shared_page() -> None:
                     components.notify_error(exc)
                     return
                 amount.value = None
+                repeat.value = False  # back to a one-off payment; hides the repeat fields
                 ui.notify(message, type="positive")
                 refresh_all()
 
