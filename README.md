@@ -61,8 +61,8 @@ To use it from another device, open `http://<host-address>:8080`. If it doesn't 
 | Page | What it does |
 | --- | --- |
 | **Overview** | Summary cards, month x category table and charts. Pick a year (or all years), filter by category, and click a bar or pie slice to drill in |
-| **Add Transactions** | Add, filter, edit and delete transactions. Also where recurring rules and items waiting for your review live |
-| **Shared Balances** | Who owes whom, settle up, and the list of shared transactions |
+| **Transactions** | Add, filter, edit and delete transactions. Also where recurring rules and items waiting for your review live |
+| **Shared Balances** | Who owes whom, settle up, set up recurring payments and the list of shared transactions |
 | **Other functions** | Edit Categories, Export CSV, Import CSV and Backups |
 
 **Adding transactions.** Enter a positive amount and use the Income/Expense toggle. If you skip the subcategory, it goes into that category's *Other*.

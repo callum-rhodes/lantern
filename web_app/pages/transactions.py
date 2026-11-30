@@ -262,26 +262,71 @@ async def transactions_page() -> None:
         search.value = ""
 
     # Shared transactions
+    def update_add_button() -> None:
+        """The button says what it will do, from the share and recurring switches."""
+        if repeat.value and share.value:
+            text, icon = "Set up recurring split…", "call_split"
+        elif repeat.value:
+            text, icon = "Create recurring transaction", "event_repeat"
+        elif share.value:
+            text, icon = "Set up split…", "call_split"
+        else:
+            text, icon = "Add transaction", "add"
+        add_button.set_text(text)
+        add_button.props(f"icon={icon}")
+
     def on_share_toggle(event: Any) -> None:
         """While sharing, only expenses make sense, and the button opens the split dialog."""
         if event.value:
             form.kind.value = "expense"
             form.kind.disable()
-            add_button.set_text("Set up split…")
-            add_button.props("icon=call_split")
         else:
             form.kind.enable()
-            add_button.set_text("Add transaction")
-            add_button.props("icon=add")
+        update_add_button()
+
+    def on_repeat_toggle(event: Any) -> None:
+        """Recurring mode: the date becomes the first date and the repeat fields show."""
+        form.date.props('label="First date"' if event.value else 'label="Date"')
+        update_add_button()
+
+    def rule_created() -> None:
+        """After a rule is saved: clear the form, switch the toggles off and refresh the lists."""
+        form.clear()
+        repeat.value = False
+        share.value = False
+        recurring_list.refresh()
+        pending_list.refresh()
+        transaction_table.refresh()
+
+    def create_rule(day: str, cents: int, category_id: int, description: str, n: int) -> None:
+        """The add card's button in recurring mode: a plain rule, or a shared one via the split dialog."""
+        unit_value = repeat_unit.value
+        if not share.value:
+            if save_plain_rule(None, day, cents, category_id, description, n, unit_value):
+                rule_created()
+            return
+
+        def persist(participants: list[dict[str, int]]) -> None:
+            """Runs from the split dialog; a DataError keeps that dialog open."""
+            save_shared_rule(None, day, abs(cents), category_id, description, n, unit_value, participants)
+            rule_created()
+            notify_paused(shared_recurring.paused_notices(user_id))
+
+        shared_ui.open_split_rule_dialog(
+            ctx, {"date": day, "description": description, "total": abs(cents) / 100}, None, persist)
 
     def add_or_share() -> None:
-        if not share.value:
+        if not share.value and not repeat.value:
             add_transaction()
             return
         try:
             tx_date, cents, category_id, description = form.read()
+            n = int(repeat_every.value or 0)
         except DataError as exc:
             components.notify_error(exc)
+            return
+        if repeat.value:
+            create_rule(tx_date, cents, category_id, description, n)
             return
         shared_ui.open_split_dialog(
             ctx,
@@ -397,6 +442,37 @@ async def transactions_page() -> None:
                     .props("flat round dense").tooltip("Stop" if r["active"] else "Resume")
                 ui.button(icon="delete", on_click=lambda _, rule=r: delete_rule(rule)) \
                     .props("flat round dense").tooltip("Delete")
+    def save_plain_rule(rule: dict[str, Any] | None, day: str, cents: int, category_id: int,
+                        description: str, n: int, unit_value: str) -> bool:
+        """Create (rule is None) or update a plain recurring rule; False if it was refused."""
+        try:
+            if rule:
+                recurring.update_recurring(user_id, rule["id"], day, cents, category_id,
+                                           description, n, unit_value)
+            else:
+                recurring.add_recurring(user_id, day, cents, category_id, description, n, unit_value)
+            recurring.generate_pending(user_id)
+        except DataError as exc:
+            components.notify_error(exc)
+            return False
+        return True
+
+    def save_shared_rule(rule: dict[str, Any] | None, day: str, total: int, category_id: int,
+                         description: str, n: int, unit_value: str,
+                         participants: list[dict[str, int]]) -> None:
+        """Create or update a shared rule. A DataError from saving propagates (the split dialog
+        shows it and stays open); one from generating the first splits is only reported."""
+        if rule:
+            shared_recurring.update_shared_recurring(
+                user_id, rule["id"], day, total, category_id, description, n, unit_value, participants)
+        else:
+            shared_recurring.add_shared_recurring(
+                user_id, day, total, category_id, description, n, unit_value, participants)
+        try:
+            shared_recurring.generate_due(user_id)
+        except DataError as exc:
+            components.notify_error(exc)  # the rule is saved; only generating failed
+
     def toggle_rule(rule: dict[str, Any]) -> None:
         resuming = not rule["active"]
         try:
@@ -469,31 +545,13 @@ async def transactions_page() -> None:
                 transaction_table.refresh()
 
             def persist_plain(day: str, cents: int, category_id: int, description: str, n: int) -> None:
-                try:
-                    if rule:
-                        recurring.update_recurring(user_id, rule["id"], day, cents, category_id,
-                                                   description, n, unit.value)
-                    else:
-                        recurring.add_recurring(user_id, day, cents, category_id, description, n, unit.value)
-                    recurring.generate_pending(user_id)
-                except DataError as exc:
-                    components.notify_error(exc)
-                    return
-                finish()
+                if save_plain_rule(rule, day, cents, category_id, description, n, unit.value):
+                    finish()
 
             def persist_shared(day: str, total: int, category_id: int, description: str, n: int,
                                participants: list[dict[str, int]]) -> None:
                 """Runs from the split dialog; a DataError keeps that dialog open."""
-                if rule:
-                    shared_recurring.update_shared_recurring(
-                        user_id, rule["id"], day, total, category_id, description, n, unit.value, participants)
-                else:
-                    shared_recurring.add_shared_recurring(
-                        user_id, day, total, category_id, description, n, unit.value, participants)
-                try:
-                    shared_recurring.generate_due(user_id)
-                except DataError as exc:
-                    components.notify_error(exc)  # the rule is saved; only generating failed
+                save_shared_rule(rule, day, total, category_id, description, n, unit.value, participants)
                 finish()
                 notify_paused(shared_recurring.paused_notices(user_id))
 
@@ -538,13 +596,20 @@ async def transactions_page() -> None:
             if len(users.list_users()) < 2:
                 share.set_enabled(False)
                 share.tooltip("Add another user first (header, person icon).")
+            repeat = ui.switch("Make recurring", on_change=on_repeat_toggle)
+            with ui.row().classes("items-center gap-4").bind_visibility_from(repeat, "value"):
+                ui.label("Repeat every")
+                repeat_every = ui.number(value=1, min=1, step=1, precision=0).classes("w-24")
+                repeat_unit = ui.select(UNIT_OPTIONS, value="month").classes("w-32")
+            ui.label("Each occurrence appears in the review list once its date has passed.") \
+                .classes("text-caption text-grey-7").bind_visibility_from(repeat, "value")
             add_button = ui.button("Add transaction", icon="add", on_click=add_or_share)
 
         with ui.expansion("Recurring transactions", icon="event_repeat", value=True).classes("w-full") \
                 .props("header-class=text-subtitle1"):
             with ui.card().classes("w-full"):
-                ui.button("New recurring transaction", icon="add",
-                          on_click=lambda: recurring_dialog()).props("flat")
+                ui.label("Create a rule with 'Make recurring' in the form above.") \
+                    .classes("text-caption text-grey-7")
                 recurring_list()
 
         with ui.card().classes("w-full"):
