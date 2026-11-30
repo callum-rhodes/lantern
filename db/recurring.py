@@ -23,7 +23,7 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month0 + 1, min(d.day, last_day))
 
 
-def _occurrence(start: date, every: int, unit: str, i: int) -> date:
+def occurrence(start: date, every: int, unit: str, i: int) -> date:
     if unit == "day":
         return start + timedelta(days=every * i)
     if unit == "week":
@@ -31,7 +31,7 @@ def _occurrence(start: date, every: int, unit: str, i: int) -> date:
     return _add_months(start, every * i)
 
 
-def _check_repeat(every_n: int, unit: str) -> None:
+def check_repeat(every_n: int, unit: str) -> None:
     if not isinstance(every_n, int) or every_n < 1:
         raise DataError("The repeat interval must be a whole number, 1 or more.")
     if unit not in UNITS:
@@ -46,7 +46,7 @@ def add_recurring(
     with connect() as conn:
         category_id = categories.resolve_category(conn, user_id, category_id)
         iso = transactions.check_transaction(conn, user_id, start_date, amount_cents, category_id)
-        _check_repeat(every_n, unit)
+        check_repeat(every_n, unit)
         cur = conn.execute(
             "INSERT INTO recurring(user_id, description, amount_cents, category_id, every_n, unit, start_date) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -63,7 +63,7 @@ def update_recurring(
     with connect() as conn:
         category_id = categories.resolve_category(conn, user_id, category_id)
         iso = transactions.check_transaction(conn, user_id, next_date, amount_cents, category_id)
-        _check_repeat(every_n, unit)
+        check_repeat(every_n, unit)
         cur = conn.execute(
             "UPDATE recurring SET description = ?, amount_cents = ?, category_id = ?, every_n = ?, "
             "unit = ?, start_date = ?, generated = 0 WHERE id = ? AND user_id = ?",
@@ -86,7 +86,7 @@ def list_recurring(user_id: int) -> list[dict[str, Any]]:
             (user_id,),
         ))
     for rule in rules:
-        nxt = _occurrence(date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
+        nxt = occurrence(date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
         rule["next_date"] = rule["date"] = nxt.isoformat()
     return rules
 
@@ -102,7 +102,7 @@ def set_recurring_active(user_id: int, rule_id: int, active: bool) -> None:
         generated = row["generated"]
         if active:
             start, today = date.fromisoformat(row["start_date"]), date.today()
-            while _occurrence(start, row["every_n"], row["unit"], generated) < today:
+            while occurrence(start, row["every_n"], row["unit"], generated) < today:
                 generated += 1
         conn.execute(
             "UPDATE recurring SET active = ?, generated = ? WHERE id = ?",
@@ -129,7 +129,7 @@ def generate_pending(user_id: int) -> int:
         ).fetchall()
         for rule in rules:
             start, i = date.fromisoformat(rule["start_date"]), rule["generated"]
-            while (due := _occurrence(start, rule["every_n"], rule["unit"], i)) < today:
+            while (due := occurrence(start, rule["every_n"], rule["unit"], i)) < today:
                 conn.execute(
                     "INSERT OR IGNORE INTO pending_transactions"
                     "(user_id, recurring_id, due_date, amount_cents, category_id, description) "

@@ -259,12 +259,13 @@ def move_category(user_id: int, category_id: int, direction: int) -> bool:
 
 
 def _recurring_uses(conn: sqlite3.Connection, user_id: int, ids: list[int]) -> int:
-    """Recurring rules and pending items filed under these categories."""
+    """Recurring rules (normal and shared) and pending items filed under these categories."""
     marks = ",".join("?" * len(ids))
     return conn.execute(
         f"SELECT (SELECT COUNT(*) FROM recurring WHERE user_id = ? AND category_id IN ({marks})) "
+        f"     + (SELECT COUNT(*) FROM shared_recurring WHERE user_id = ? AND category_id IN ({marks})) "
         f"     + (SELECT COUNT(*) FROM pending_transactions WHERE user_id = ? AND category_id IN ({marks}))",
-        [user_id, *ids, user_id, *ids],
+        [user_id, *ids, user_id, *ids, user_id, *ids],
     ).fetchone()[0]
 
 
@@ -339,7 +340,7 @@ def delete_category(user_id: int, category_id: int, reassign_to: int | None = No
                 f"UPDATE transactions SET category_id = ? WHERE user_id = ? AND category_id IN ({marks})",
                 [target_id, user_id, *ids],
             )
-            for table in ("recurring", "pending_transactions"):
+            for table in ("recurring", "shared_recurring", "pending_transactions"):
                 conn.execute(
                     f"UPDATE {table} SET category_id = ? WHERE user_id = ? AND category_id IN ({marks})",
                     [target_id, user_id, *ids],

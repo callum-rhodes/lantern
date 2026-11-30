@@ -143,7 +143,7 @@ def _names(conn: sqlite3.Connection, ids: Any) -> dict[int, str]:
     return {i: found.get(i, f"Deleted user #{i}") for i in wanted}
 
 
-def _expense_category(conn: sqlite3.Connection, user_id: int, category_id: int | None) -> int:
+def expense_category(conn: sqlite3.Connection, user_id: int, category_id: int | None) -> int:
     """Check ``category_id`` is one of the user's expense categories; return the id to file under
     (a top-level category becomes its 'Other' subcategory)."""
     row = None
@@ -188,22 +188,14 @@ def _remove_personal_copies(conn: sqlite3.Connection, shared_id: int) -> None:
 # Creating, accepting, rejecting, deleting
 # --------------------------------------------------------------------------
 
-def create_shared_transaction(
-    creator_id: int, tx_date: str, description: str, total_cents: int,
-    category_id: int | None, participants: list[dict[str, int]],
-) -> int:
-    """Create a shared expense and return its id.
+def validate_split(
+    creator_id: int, total_cents: int, participants: list[dict[str, int]]
+) -> list[tuple[int, int, int]]:
+    """Check a split and return its ``(user_id, paid, owed)`` rows, creator first.
 
-    ``participants`` is a list of ``{'user_id', 'paid_cents', 'owed_cents'}`` and must
-    include the creator. Paid and owed must each add up to ``total_cents``. ``category_id``
-    (an expense category of the creator) is only needed if the creator owes something.
-    The creator's personal copy is added now; others get a pending item, except people
-    who owe nothing, who are marked accepted straight away.
+    Shared by ``create_shared_transaction`` and recurring shared rules, so both apply the
+    same rules. Raises ``DataError``.
     """
-    try:
-        iso = date.fromisoformat(tx_date).isoformat()
-    except (TypeError, ValueError) as exc:
-        raise DataError("Please enter a valid date (YYYY-MM-DD).") from exc
     if not _is_int(total_cents) or total_cents <= 0:
         raise DataError("The total must be greater than zero.")
 
@@ -230,32 +222,60 @@ def create_shared_transaction(
     if sum(r[2] for r in rows) != total_cents:
         raise DataError("The amounts owed must add up to the total.")
     rows.sort(key=lambda r: (r[0] != creator_id, r[0]))  # creator first
+    return rows
+
+
+def create_shared_in(
+    conn: sqlite3.Connection, creator_id: int, tx_date: str, description: str, total_cents: int,
+    category_id: int | None, participants: list[dict[str, int]],
+) -> int:
+    """Create a shared expense inside the caller's transaction and return its id.
+
+    Does everything ``create_shared_transaction`` does, but on an open connection, so a
+    caller can make it part of a bigger all-or-nothing change (recurring shared rules save
+    their progress and the split together this way).
+    """
+    try:
+        iso = date.fromisoformat(tx_date).isoformat()
+    except (TypeError, ValueError) as exc:
+        raise DataError("Please enter a valid date (YYYY-MM-DD).") from exc
+    rows = validate_split(creator_id, total_cents, participants)
+    ids = [r[0] for r in rows]
     text = (description or "").strip()
 
-    with connect() as conn:
-        marks = ",".join("?" * len(ids))
-        known = {r["id"] for r in conn.execute(f"SELECT id FROM users WHERE id IN ({marks})", ids)}
-        if known != set(ids):
-            raise DataError("One of the chosen users no longer exists.")
-        creator_owed = rows[0][2]
-        personal_category = _expense_category(conn, creator_id, category_id) if creator_owed > 0 else None
-        cur = conn.execute(
-            "INSERT INTO shared_transactions(creator_id, date, description, total_cents, status, created_at) "
-            "VALUES (?, ?, ?, ?, 'active', ?)",
-            (creator_id, iso, text, total_cents, _now()),
+    marks = ",".join("?" * len(ids))
+    known = {r["id"] for r in conn.execute(f"SELECT id FROM users WHERE id IN ({marks})", ids)}
+    if known != set(ids):
+        raise DataError("One of the chosen users no longer exists.")
+    creator_owed = rows[0][2]
+    personal_category = expense_category(conn, creator_id, category_id) if creator_owed > 0 else None
+    cur = conn.execute(
+        "INSERT INTO shared_transactions(creator_id, date, description, total_cents, status, created_at) "
+        "VALUES (?, ?, ?, ?, 'active', ?)",
+        (creator_id, iso, text, total_cents, _now()),
+    )
+    shared_id = int(cur.lastrowid)
+    for uid, paid, owed in rows:
+        transaction_id = None
+        if uid == creator_id and owed > 0:
+            transaction_id = _insert_personal(conn, uid, iso, -owed, personal_category, text)  # type: ignore[arg-type]
+        status = "pending" if (uid != creator_id and owed > 0) else "accepted"
+        conn.execute(
+            "INSERT INTO shared_participants(shared_id, user_id, paid_cents, owed_cents, status, transaction_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (shared_id, uid, paid, owed, status, transaction_id),
         )
-        shared_id = int(cur.lastrowid)
-        for uid, paid, owed in rows:
-            transaction_id = None
-            if uid == creator_id and owed > 0:
-                transaction_id = _insert_personal(conn, uid, iso, -owed, personal_category, text)  # type: ignore[arg-type]
-            status = "pending" if (uid != creator_id and owed > 0) else "accepted"
-            conn.execute(
-                "INSERT INTO shared_participants(shared_id, user_id, paid_cents, owed_cents, status, transaction_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (shared_id, uid, paid, owed, status, transaction_id),
-            )
     return shared_id
+
+
+def create_shared_transaction(
+    creator_id: int, tx_date: str, description: str, total_cents: int,
+    category_id: int | None, participants: list[dict[str, int]],
+) -> int:
+    """(keep the existing docstring)"""
+    with connect() as conn:
+        return create_shared_in(
+            conn, creator_id, tx_date, description, total_cents, category_id, participants)
 
 
 def list_shared_pending(user_id: int) -> list[dict[str, Any]]:
@@ -289,7 +309,7 @@ def accept_shared(user_id: int, shared_id: int, category_id: int) -> None:
             raise DataError("This split has been cancelled.")
         if row["status"] != "pending":
             raise DataError("You have already accepted this one.")
-        category = _expense_category(conn, user_id, category_id)
+        category = expense_category(conn, user_id, category_id)
         transaction_id = _insert_personal(
             conn, user_id, row["date"], -row["owed_cents"], category, row["description"])
         conn.execute(

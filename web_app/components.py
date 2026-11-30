@@ -18,7 +18,7 @@ from typing import Any
 
 from nicegui import app, ui
 
-from db import DataError, users, settings, transactions, rates
+from db import DataError, users, settings, transactions, rates, shared_recurring
 from web_app import state
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -435,6 +435,10 @@ async def build_layout(active: str) -> PageContext | None:
     if user is None:
         _build_login(user_list)
         return None
+    try:
+        shared_recurring.generate_due(user["id"])  # anyone in a shared rule's split can trigger it
+    except DataError as exc:
+        notify_error(exc)
 
     status = await rates.ensure_rates_async()
     ctx = PageContext(user=user, display=state.get_display(status), status=status)

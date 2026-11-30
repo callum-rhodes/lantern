@@ -143,3 +143,10 @@ def test_bad_numbers_are_invalid_not_crashes() -> None:
     m.set_value(OWED, A, 90.0)
     m.set_value(OWED, B, 20.0)                   # 110%
     assert m.cents(OWED) is None and m.remaining(OWED) == (Decimal("-10.0"), False)
+
+
+def test_from_participants_prefills_amounts() -> None:
+    parts = [{"user_id": A, "paid_cents": 10000, "owed_cents": 3334},
+             {"user_id": B, "paid_cents": 0, "owed_cents": 6666}]
+    m = SplitModel.from_participants(A, 10000, parts)
+    assert m.participants() == parts and m.problem() is None

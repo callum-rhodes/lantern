@@ -49,6 +49,19 @@ class SplitModel:
         for col in COLUMNS:
             self.refill(col)
 
+    @classmethod
+    def from_participants(
+        cls, creator_id: int, total_cents: int, participants: list[dict[str, int]]
+    ) -> "SplitModel":
+        """A model prefilled (in currency units) from stored paid/owed cents, e.g. a recurring rule's split."""
+        m = cls(creator_id, total_cents)
+        m.set_people([p["user_id"] for p in participants])
+        for col, key in ((PAID, "paid_cents"), (OWED, "owed_cents")):
+            m.mode[col] = VALUE
+            m.values[col] = {p["user_id"]: p[key] / 100 for p in participants}
+            m.auto[col] = False
+        return m
+
     # ---- changing things ------------------------------------------------------
     def set_total(self, total_cents: int) -> None:
         self.total_cents = max(int(total_cents), 0)
@@ -195,14 +208,21 @@ class SplitModel:
 
 class _SplitDialog:
     def __init__(self, ctx: components.PageContext, prefill: dict[str, Any],
-                 on_saved: Callable[[], None]) -> None:
-        self.ctx, self.prefill, self.on_saved = ctx, prefill, on_saved
+                 on_saved: Callable[[], None],
+                 on_confirm: Callable[[list[dict[str, int]]], None] | None = None,
+                 participants: list[dict[str, int]] | None = None) -> None:
+        self.ctx, self.prefill, self.on_saved, self.on_confirm = ctx, prefill, on_saved, on_confirm
         self.me = ctx.user["id"]
         self.currency = ctx.base_currency
         self.symbol = rates.CURRENCY_SYMBOLS.get(self.currency, self.currency)
         self.names = {u["id"]: u["name"] for u in users.list_users()}
         total = prefill.get("total")
-        self.model = SplitModel(self.me, rates.amount_to_cents(total) if total else 0)
+        total_cents = rates.amount_to_cents(total) if total else 0
+        if participants:  # editing a rule: drop anyone whose account has gone
+            kept = [p for p in participants if p["user_id"] in self.names]
+            self.model = SplitModel.from_participants(self.me, total_cents, kept)
+        else:
+            self.model = SplitModel(self.me, total_cents)
         self.remaining_labels: dict[str, ui.label] = {}
         self.boxes: dict[tuple[str, int], ui.number] = {}
         self.sliders: dict[tuple[str, int], ui.slider] = {}
@@ -211,7 +231,8 @@ class _SplitDialog:
         dialog = components.new_dialog()
         self.dialog = dialog
         with dialog, ui.card().classes("w-full max-w-4xl gap-3"):
-            ui.label("Split this expense").classes("text-h6")
+            ui.label("Split each occurrence" if self.on_confirm else "Split this expense") \
+                .classes("text-h6")
             ui.label(f"{self.prefill['date']} · {self.prefill.get('description') or '(no description)'}"
                      f" · amounts in {self.currency}").classes("text-caption text-grey-7")
 
@@ -219,10 +240,15 @@ class _SplitDialog:
                 f"Total ({self.currency})", value=self.model.total_cents / 100 or None,
                 step=0.01, format="%.2f", min=0, on_change=self._total_changed,
             ).classes("w-48")
+            if self.on_confirm:
+                # Recurring rule: the total is the rule's amount, so it can't be changed here.
+                self.total.disable()
+                ui.label("The total comes from the recurring transaction's amount.") \
+                    .classes("text-caption text-grey-7")
             options = {uid: name + (" (you)" if uid == self.me else "")
                        for uid, name in self.names.items()}
             self.people = ui.select(
-                options, value=[self.me], multiple=True, label="Who is in the split?",
+                options, value=list(self.model.people), multiple=True, label="Who is in the split?",
                 on_change=self._people_changed,
             ).props("use-chips").classes("w-full")
 
@@ -264,7 +290,9 @@ class _SplitDialog:
 
             with ui.row().classes("w-full justify-end"):
                 ui.button("Cancel", on_click=dialog.close).props("flat")
-                self.save_button = ui.button("Create shared transaction", on_click=self._save)
+                self.save_button = ui.button(
+                    "Save split" if self.on_confirm else "Create shared transaction",
+                    on_click=self._save)
             self._update_status()
         dialog.open()
 
@@ -370,6 +398,14 @@ class _SplitDialog:
         if problem:
             ui.notify(problem, type="warning")
             return
+        if self.on_confirm:  # recurring rule: hand the split back instead of creating it
+            try:
+                self.on_confirm(self.model.participants())
+            except DataError as exc:
+                components.notify_error(exc)  # dialog stays open so nothing typed is lost
+                return
+            self.dialog.close()
+            return
         try:
             shared_transactions.create_shared_transaction(
                 self.me, self.prefill["date"], self.prefill.get("description", ""),
@@ -393,6 +429,20 @@ def open_split_dialog(
     the shared transaction has been created.
     """
     _SplitDialog(ctx, prefill, on_saved).open()
+
+def open_split_rule_dialog(
+    ctx: components.PageContext, prefill: dict[str, Any],
+    participants: list[dict[str, int]] | None,
+    on_confirm: Callable[[list[dict[str, int]]], None],
+) -> None:
+    """Open the split dialog for a recurring rule.
+
+    ``prefill`` is as for ``open_split_dialog`` (``total`` is the rule's amount and can't be
+    changed here). ``participants`` prefills it when editing. ``on_confirm`` receives the
+    ``{'user_id', 'paid_cents', 'owed_cents'}`` rows and may raise ``DataError`` to keep the
+    dialog open.
+    """
+    _SplitDialog(ctx, prefill, lambda: None, on_confirm=on_confirm, participants=participants).open()
 
 
 # --------------------------------------------------------------------------

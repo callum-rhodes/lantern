@@ -92,7 +92,8 @@ def _next_user_id(conn: sqlite3.Connection) -> int:
         " UNION ALL SELECT MAX(rejected_by) FROM shared_transactions"
         " UNION ALL SELECT MAX(from_user_id) FROM settlements"
         " UNION ALL SELECT MAX(to_user_id) FROM settlements"
-        " UNION ALL SELECT MAX(settled_by) FROM settlements)"
+        " UNION ALL SELECT MAX(settled_by) FROM settlements"
+        " UNION ALL SELECT MAX(user_id) FROM shared_recurring_participants)"
     ).fetchone()
     return (row[0] or 0) + 1
 

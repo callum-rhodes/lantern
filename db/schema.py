@@ -118,6 +118,34 @@ CREATE TABLE IF NOT EXISTS settlements (
     created_at   TEXT NOT NULL,
     CHECK (from_user_id <> to_user_id)
 );
+
+CREATE TABLE IF NOT EXISTS shared_recurring (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    description TEXT NOT NULL DEFAULT '',
+    total_cents INTEGER NOT NULL CHECK (total_cents > 0),
+    category_id INTEGER NOT NULL REFERENCES categories(id),
+    every_n     INTEGER NOT NULL DEFAULT 1,
+    unit        TEXT NOT NULL CHECK (unit IN ('day', 'week', 'month')),
+    start_date  TEXT NOT NULL,           -- occurrence number 0
+    generated   INTEGER NOT NULL DEFAULT 0,
+    active      INTEGER NOT NULL DEFAULT 1,
+    last_error  TEXT                     -- why the rule was paused, if it was
+);
+
+-- Like shared_participants, user_id is deliberately not a foreign key.
+CREATE TABLE IF NOT EXISTS shared_recurring_participants (
+    id         INTEGER PRIMARY KEY,
+    rule_id    INTEGER NOT NULL REFERENCES shared_recurring(id),
+    user_id    INTEGER NOT NULL,
+    paid_cents INTEGER NOT NULL CHECK (paid_cents >= 0),
+    owed_cents INTEGER NOT NULL CHECK (owed_cents >= 0),
+    UNIQUE (rule_id, user_id),
+    CHECK (paid_cents + owed_cents > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_recurring_participants_rule
+    ON shared_recurring_participants(rule_id);
 """
 
 

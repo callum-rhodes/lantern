@@ -12,7 +12,7 @@ from typing import Any
 from nicegui import ui
 
 from web_app import components, shared_ui
-from db import DataError, transactions, categories, recurring, users, rates
+from db import DataError, transactions, categories, recurring, shared_recurring, users, rates
 
 # Quasar templates for the table. They only add the colour and the buttons;
 # the buttons send "edit"/"delete" events that are handled in Python below.
@@ -149,10 +149,15 @@ async def transactions_page() -> None:
     user_id = ctx.user["id"]
     shown: dict[int, dict[str, Any]] = {}  # transactions currently in the table, by id
 
+    def notify_paused(messages: list[str]) -> None:
+        for message in messages:
+            ui.notify(message, type="warning", close_button=True, timeout=0)
+
     try:
         recurring.generate_pending(user_id)
     except DataError as exc:
         components.notify_error(exc)
+    notify_paused(shared_recurring.paused_notices(user_id))
 
     @ui.refreshable
     def transaction_table() -> None:
@@ -365,16 +370,24 @@ async def transactions_page() -> None:
 
     @ui.refreshable
     def recurring_list() -> None:
-        rules = recurring.list_recurring(user_id)
+        rules = [*recurring.list_recurring(user_id), *shared_recurring.list_shared_recurring(user_id)]
         if not rules:
             components.info_message("No recurring transactions yet.", "event_repeat")
             return
+        rules.sort(key=lambda r: (not r["active"], (r["description"] or "").casefold()))
         for r in rules:
             with ui.row().classes("w-full items-center gap-4"):
-                ui.label(r["description"] or _category_label(r)).classes(
-                    "grow" + ("" if r["active"] else " text-grey-6"))
+                with ui.column().classes("grow gap-0"):
+                    with ui.row().classes("items-center gap-1"):
+                        if r.get("shared"):
+                            ui.icon("group", size="xs").tooltip("Shared with other users")
+                        ui.label(r["description"] or _category_label(r)).classes(
+                            "" if r["active"] else "text-grey-6")
+                    if r.get("last_error"):
+                        ui.label(f"Paused: {r['last_error']}").classes("text-caption text-negative")
                 ui.label(_schedule_text(r)).classes("w-36")
-                ui.label(f"Next: {r['next_date']}" if r["active"] else "Stopped").classes("w-36")
+                ui.label(f"Next: {r['next_date']}" if r["active"]
+                         else ("Paused" if r.get("last_error") else "Stopped")).classes("w-36")
                 ui.label(ctx.display.money(r["amount_cents"])).classes(
                     f"w-28 text-right {components.amount_class(r['amount_cents'])}")
                 ui.button(icon="edit", on_click=lambda _, rule=r: recurring_dialog(rule)) \
@@ -384,27 +397,38 @@ async def transactions_page() -> None:
                     .props("flat round dense").tooltip("Stop" if r["active"] else "Resume")
                 ui.button(icon="delete", on_click=lambda _, rule=r: delete_rule(rule)) \
                     .props("flat round dense").tooltip("Delete")
-
     def toggle_rule(rule: dict[str, Any]) -> None:
+        resuming = not rule["active"]
         try:
-            recurring.set_recurring_active(user_id, rule["id"], not rule["active"])
+            if rule.get("shared"):
+                shared_recurring.set_shared_recurring_active(user_id, rule["id"], resuming)
+                if resuming:  # retry straight away so a still-broken rule says why
+                    shared_recurring.generate_due(user_id)
+                    notify_paused(shared_recurring.paused_notices(user_id))
+            else:
+                recurring.set_recurring_active(user_id, rule["id"], resuming)
         except DataError as exc:
             components.notify_error(exc)
             return
         recurring_list.refresh()
+        transaction_table.refresh()
 
     def delete_rule(rule: dict[str, Any]) -> None:
         def delete() -> None:
-            recurring.delete_recurring(user_id, rule["id"])
+            if rule.get("shared"):
+                shared_recurring.delete_shared_recurring(user_id, rule["id"])
+            else:
+                recurring.delete_recurring(user_id, rule["id"])
             recurring_list.refresh()
             pending_list.refresh()
 
-        components.confirm_dialog(
-            "Delete recurring transaction",
-            "Delete this rule and its pending items? Transactions you already accepted are kept.",
-            "Delete", delete)
+        text = ("Delete this shared rule? Shared transactions it already created are kept."
+                if rule.get("shared") else
+                "Delete this rule and its pending items? Transactions you already accepted are kept.")
+        components.confirm_dialog("Delete recurring transaction", text, "Delete", delete)
 
     def recurring_dialog(rule: dict[str, Any] | None = None) -> None:
+        is_shared = bool(rule and rule.get("shared"))
         dialog = components.new_dialog()
         with dialog, ui.card().classes("w-full max-w-5xl"):
             ui.label("Edit recurring transaction" if rule else "New recurring transaction") \
@@ -416,13 +440,36 @@ async def transactions_page() -> None:
                 every = ui.number(value=rule["every_n"] if rule else 1, min=1, step=1,
                                   precision=0).classes("w-24")
                 unit = ui.select(UNIT_OPTIONS, value=rule["unit"] if rule else "month").classes("w-32")
-            ui.label("It appears in the pending list at the top once a date has passed.") \
+
+            def on_rule_share(event: Any) -> None:
+                """Only expenses can be shared."""
+                if event.value:
+                    rform.kind.value = "expense"
+                    rform.kind.disable()
+                else:
+                    rform.kind.enable()
+
+            share_rule = ui.switch("Share with other users", value=is_shared, on_change=on_rule_share)
+            if is_shared:
+                rform.kind.disable()
+            if rule:
+                share_rule.set_enabled(False)
+                share_rule.tooltip("To change whether a rule is shared, delete it and create a new one.")
+            elif len(users.list_users()) < 2:
+                share_rule.set_enabled(False)
+                share_rule.tooltip("Add another user first (header, person icon).")
+            ui.label("It appears in the pending list at the top once a date has passed. "
+                     "Shared rules create the split automatically instead.") \
                 .classes("text-caption text-grey-7")
 
-            def save() -> None:
+            def finish() -> None:
+                dialog.close()
+                recurring_list.refresh()
+                pending_list.refresh()
+                transaction_table.refresh()
+
+            def persist_plain(day: str, cents: int, category_id: int, description: str, n: int) -> None:
                 try:
-                    day, cents, category_id, description = rform.read()
-                    n = int(every.value or 0)
                     if rule:
                         recurring.update_recurring(user_id, rule["id"], day, cents, category_id,
                                                    description, n, unit.value)
@@ -432,9 +479,41 @@ async def transactions_page() -> None:
                 except DataError as exc:
                     components.notify_error(exc)
                     return
-                dialog.close()
-                recurring_list.refresh()
-                pending_list.refresh()
+                finish()
+
+            def persist_shared(day: str, total: int, category_id: int, description: str, n: int,
+                               participants: list[dict[str, int]]) -> None:
+                """Runs from the split dialog; a DataError keeps that dialog open."""
+                if rule:
+                    shared_recurring.update_shared_recurring(
+                        user_id, rule["id"], day, total, category_id, description, n, unit.value, participants)
+                else:
+                    shared_recurring.add_shared_recurring(
+                        user_id, day, total, category_id, description, n, unit.value, participants)
+                try:
+                    shared_recurring.generate_due(user_id)
+                except DataError as exc:
+                    components.notify_error(exc)  # the rule is saved; only generating failed
+                finish()
+                notify_paused(shared_recurring.paused_notices(user_id))
+
+            def save() -> None:
+                try:
+                    day, cents, category_id, description = rform.read()
+                    n = int(every.value or 0)
+                except DataError as exc:
+                    components.notify_error(exc)
+                    return
+                if not share_rule.value:
+                    persist_plain(day, cents, category_id, description, n)
+                    return
+                shared_ui.open_split_rule_dialog(
+                    ctx,
+                    {"date": day, "description": description, "total": abs(cents) / 100},
+                    rule["participants"] if is_shared else None,
+                    lambda participants: persist_shared(
+                        day, abs(cents), category_id, description, n, participants),
+                )
 
             with ui.row().classes("w-full justify-end"):
                 ui.button("Cancel", on_click=dialog.close).props("flat")
