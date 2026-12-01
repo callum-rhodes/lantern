@@ -15,7 +15,8 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,41 @@ class DataError(Exception):
     """A problem with the data that can be explained to the user."""
 
 
-def get_db_path() -> Path:
-    """Return the database file path (``LANTERN_DB_PATH`` overrides the default)."""
+_path_override: ContextVar[Path | None] = ContextVar("lantern_db_path", default=None)
+_path_resolver: Callable[[], Path | None] | None = None
+
+
+def get_main_db_path() -> Path:
+    """The real database file (``LANTERN_DB_PATH`` overrides the default). Never redirected."""
     return Path(os.environ.get("LANTERN_DB_PATH", DEFAULT_DB_PATH))
+
+
+def set_path_resolver(resolver: Callable[[], Path | None] | None) -> None:
+    """Let the web layer redirect the database per browser (used for demo mode)."""
+    global _path_resolver
+    _path_resolver = resolver
+
+
+@contextmanager
+def use_path(path: Path) -> Iterator[None]:
+    """Run a block against another database file (explicit, so it also works in threads)."""
+    token = _path_override.set(Path(path))
+    try:
+        yield
+    finally:
+        _path_override.reset(token)
+
+
+def get_db_path() -> Path:
+    """The database file to use right now: explicit override, then resolver, then the real one."""
+    forced = _path_override.get()
+    if forced is not None:
+        return forced
+    if _path_resolver is not None:
+        redirected = _path_resolver()
+        if redirected is not None:
+            return redirected
+    return get_main_db_path()
 
 
 @contextmanager

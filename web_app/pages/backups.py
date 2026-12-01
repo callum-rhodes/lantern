@@ -13,7 +13,7 @@ from typing import Any
 
 from nicegui import ui
 
-from web_app import components
+from web_app import components, state
 from db import DataError, backups
 
 
@@ -32,6 +32,9 @@ async def backups_page() -> None:
     """Render the backups page."""
     ctx = await components.build_layout("Backups")
     if ctx is None:
+        return
+    if state.in_demo():
+        ui.navigate.to("/")
         return
 
     @ui.refreshable

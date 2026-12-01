@@ -18,7 +18,7 @@ from typing import Any
 
 from nicegui import app, ui
 
-from db import DataError, users, settings, transactions, rates, shared_recurring, payment_recurring
+from db import DataError, users, settings, transactions, rates, shared_recurring, payment_recurring, demo
 from web_app import state
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -230,11 +230,29 @@ def _build_login(user_list: list[dict[str, Any]]) -> None:
 
         choice.on_value_change(show_form)
         show_form()
+        _demo_button()
 
 
 def _log_out(_: Any = None) -> None:
     state.log_out()
     ui.navigate.reload()
+
+
+def _start_demo(_: Any = None) -> None:
+    try:
+        state.start_demo()
+    except DataError as exc:
+        notify_error(exc)
+        return
+    ui.navigate.reload()
+
+
+def _demo_button() -> None:
+    ui.separator()
+    ui.button("Try with a demo database", icon="science", on_click=_start_demo) \
+        .props("flat no-caps").classes("w-full")
+    ui.label("Sample data in a separate file. Your own data is not touched.") \
+        .classes("text-caption text-grey-7 text-center w-full")
 
 
 def _build_change_password_dialog(user_id: int) -> ui.dialog:
@@ -337,6 +355,7 @@ def _build_header(ctx: PageContext, active: str) -> None:
     password_dialog = _build_change_password_dialog(ctx.user["id"])
     delete_user_dialog = _build_delete_user_dialog(ctx.user)
     select_props = "dense options-dense outlined dark"
+    demo_mode = state.in_demo()
 
     with ui.header().classes("items-center justify-between gap-4 px-6 py-1"):
         with ui.row().classes("items-center gap-6"):
@@ -351,6 +370,8 @@ def _build_header(ctx: PageContext, active: str) -> None:
                                     + (" nav-active" if any(active == label for label,_,_ in NAV_LINKS_OTHER) else "")):
                     with ui.menu():
                         for label, path, _ in NAV_LINKS_OTHER:
+                            if demo_mode and label == "Backups":
+                                continue
                             ui.menu_item(label, on_click=lambda p=path: ui.navigate.to(p))
 
         with ui.row().classes("items-center gap-2"):
@@ -361,10 +382,11 @@ def _build_header(ctx: PageContext, active: str) -> None:
             with ui.button(ctx.user["name"], icon="account_circle").props("flat no-caps").classes("text-white"):
                 with ui.menu():
                     ui.menu_item("Add user", on_click=add_user_dialog.open)
-                    ui.menu_item("Change password", on_click=password_dialog.open)
-                    ui.menu_item("Delete my account", on_click=delete_user_dialog.open).classes("text-negative")
+                    if not demo_mode:
+                        ui.menu_item("Change password", on_click=password_dialog.open)
+                        ui.menu_item("Delete my account", on_click=delete_user_dialog.open).classes("text-negative")
                     ui.separator()
-                    ui.menu_item("Log out", on_click=_log_out)
+                    ui.menu_item("Exit demo" if demo_mode else "Log out", on_click=_log_out)
 
 # --------------------------------------------------------------------------
 # First-run setup
@@ -412,6 +434,7 @@ def _build_first_run_setup(need_currency: bool, need_user: bool) -> None:
         if second is not None:
             second.on("keydown.enter", finish)            # Enter in the last box submits
         ui.button("Get started", on_click=finish).classes("w-full")
+        _demo_button()
 
 
 # --------------------------------------------------------------------------
@@ -426,6 +449,10 @@ async def build_layout(active: str) -> PageContext | None:
     """
     apply_theme()
     ui.dark_mode(value=app.storage.user.get("dark_mode", True))
+    # A demo browser whose demo file was rebuilt (or deleted) by someone else drops back to
+    # the normal login rather than showing a login card for the demo database.
+    if state.in_demo() and (not demo.demo_exists() or state.get_current_user() is None):
+        state.log_out()
     user_list = users.list_users()
     need_currency = not settings.is_base_currency_set()
     if need_currency or not user_list:
@@ -445,6 +472,10 @@ async def build_layout(active: str) -> PageContext | None:
     status = await rates.ensure_rates_async()
     ctx = PageContext(user=user, display=state.get_display(status), status=status)
     _build_header(ctx, active)
+    if state.in_demo():
+        ui.label("Demo mode: sample data in a separate database. Your real data is untouched. "
+                 "Log out to leave the demo.").classes("text-subtitle1 text-bold w-full text-center q-pa-sm") \
+            .style("background: #f2a93b; color: #1f2a44")
     if status.warning:
         ui.label(status.warning).classes(
             "text-caption bg-orange-2 text-orange-10 w-full text-center q-pa-xs"

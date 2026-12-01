@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import httpx
 
-from db import settings
+from db import settings, core
 from db.core import DataError, connect
 
 log = logging.getLogger(__name__)
@@ -175,7 +175,13 @@ def ensure_rates(base: str | None = None, force: bool = False) -> RateStatus:
 
 async def ensure_rates_async(base: str | None = None, force: bool = False) -> RateStatus:
     """Async wrapper so the network call does not block the NiceGUI event loop."""
-    return await asyncio.to_thread(ensure_rates, base, force)
+    path = core.get_db_path()  # resolved here, in the browser's context
+
+    def run() -> RateStatus:
+        with core.use_path(path):
+            return ensure_rates(base, force)
+
+    return await asyncio.to_thread(run)
 
 
 # --------------------------------------------------------------------------

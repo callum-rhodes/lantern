@@ -56,6 +56,11 @@ To use it from another device, open `http://<host-address>:8080`. If it doesn't 
 
 **Security:** passwords protect your data, but the connection is plain HTTP. Only use Lantern on a network you trust and don't expose it to the internet. For a server, bind to localhost (`"127.0.0.1:8080:8080"` in `docker/docker-compose.yml`) and put an HTTPS reverse proxy or VPN in front.
 
+**Demo.** The login and setup cards have a *Try with a demo database* button. It builds a fresh
+`lantern-demo.db` next to your database (in Docker, inside the `/data` volume) with two users,
+shared splits, payments and recurring rules, and logs you in as Demo. Your real database is never
+opened while you are in the demo.
+
 ## Using the app
 
 | Page | What it does |
