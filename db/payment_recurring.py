@@ -55,49 +55,56 @@ def _owned(conn: sqlite3.Connection, user_id: int, rule_id: int) -> sqlite3.Row:
 
 def add_payment_recurring(
     user_id: int, payee_id: int, start_date: str, amount_cents: int, every_n: int, unit: str,
+    description: str = "",
 ) -> int:
-    """Create a rule paying ``payee_id`` ``amount_cents`` (positive, base currency) from ``start_date``."""
+    """Create a rule paying ``payee_id`` ``amount_cents`` (positive, base currency) from ``start_date``.
+
+    ``description`` is optional; every payment the rule records carries it.
+    """
     with connect() as conn:
         iso = _iso(start_date)
         recurring.check_repeat(every_n, unit)
         _check(conn, user_id, payee_id, amount_cents)
+        text = shared_transactions.payment_description(description)
         cur = conn.execute(
-            "INSERT INTO payment_recurring(payer_id, payee_id, amount_cents, every_n, unit, start_date) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, payee_id, amount_cents, every_n, unit, iso),
+            "INSERT INTO payment_recurring(payer_id, payee_id, amount_cents, every_n, unit, start_date, "
+            "description) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, payee_id, amount_cents, every_n, unit, iso, text),
         )
         return int(cur.lastrowid)
 
 
 def update_payment_recurring(
     user_id: int, rule_id: int, payee_id: int, next_date: str, amount_cents: int,
-    every_n: int, unit: str,
+    every_n: int, unit: str, description: str | None = None,
 ) -> None:
     """Change a rule. ``next_date`` becomes its next occurrence.
 
+    ``description=None`` keeps the current description; any string (even empty) replaces it.
     Whether the rule is active (or paused with a message) is left alone; resuming clears it.
     """
     with connect() as conn:
-        _owned(conn, user_id, rule_id)
+        row = _owned(conn, user_id, rule_id)
         iso = _iso(next_date)
         recurring.check_repeat(every_n, unit)
         _check(conn, user_id, payee_id, amount_cents)
+        text = row["description"] if description is None else shared_transactions.payment_description(description)
         conn.execute(
             "UPDATE payment_recurring SET payee_id = ?, amount_cents = ?, every_n = ?, unit = ?, "
-            "start_date = ?, generated = 0 WHERE id = ? AND payer_id = ?",
-            (payee_id, amount_cents, every_n, unit, iso, rule_id, user_id),
+            "start_date = ?, description = ?, generated = 0 WHERE id = ? AND payer_id = ?",
+            (payee_id, amount_cents, every_n, unit, iso, text, rule_id, user_id),
         )
 
 
 def list_payment_recurring(user_id: int) -> list[dict[str, Any]]:
     """Rules where the user is payer or payee, the user's own (outgoing) ones first.
 
-    Each row has ``payer_name``, ``payee_name`` and ``next_date``.
+    Each row has ``payer_name``, ``payee_name``, ``next_date`` and ``description``.
     """
     with connect() as conn:
         rules = all_rows(conn.execute(
             "SELECT id, payer_id, payee_id, amount_cents, every_n, unit, start_date, generated, "
-            "       active, last_error "
+            "       active, last_error, description "
             "FROM payment_recurring WHERE payer_id = ? OR payee_id = ?",
             (user_id, user_id),
         ))
@@ -123,7 +130,7 @@ def set_payment_recurring_active(user_id: int, rule_id: int, active: bool) -> No
         generated = row["generated"]
         if active and row["last_error"] is None:
             start, today = date.fromisoformat(row["start_date"]), date.today()
-            while recurring.occurrence(start, row["every_n"], row["unit"], generated) < today:
+            while recurring.occurrence(start, row["every_n"], row["unit"], generated) <= today:
                 generated += 1
         conn.execute(
             "UPDATE payment_recurring SET active = ?, generated = ?, last_error = NULL WHERE id = ?",
@@ -154,11 +161,11 @@ def _create_next(rule_id: int, today: date) -> bool:
         rule = conn.execute("SELECT * FROM payment_recurring WHERE id = ?", (rule_id,)).fetchone()
         due = recurring.occurrence(
             date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
-        if due >= today:
+        if due > today:
             return False
         shared_transactions.record_payment(
             conn, rule["payer_id"], rule["payee_id"], rule["amount_cents"],
-            f"{due.isoformat()}T00:00:00+00:00")
+            f"{due.isoformat()}T00:00:00+00:00", rule["description"])
         conn.execute("UPDATE payment_recurring SET generated = generated + 1 WHERE id = ?", (rule_id,))
         return True
 
@@ -188,7 +195,7 @@ def generate_due(user_id: int) -> None:
     for rule in rules:
         first_due = recurring.occurrence(
             date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
-        if first_due >= today:
+        if first_due > today:
             continue  # nothing due, so don't take the write lock
         try:
             while _create_next(rule["id"], today):

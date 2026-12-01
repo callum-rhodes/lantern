@@ -203,6 +203,7 @@ async def shared_page() -> None:
             with ui.row().classes("w-full items-start gap-4"):
                 to = ui.select(others, value=next(iter(others)), label="Send to").classes("w-48")
                 amount = ui.number(f"Amount ({ctx.base_currency})", step=0.01, format="%.2f", min=0)
+                description = ui.input("Description (optional)").props("maxlength=200").classes("w-64")
                 repeat = ui.switch("Make recurring")
             with ui.row().classes("items-center gap-4").bind_visibility_from(repeat, "value"):
                 first = ui.input("First date", value=date.today().isoformat()).props("type=date")
@@ -218,17 +219,18 @@ async def shared_page() -> None:
                     if repeat.value:
                         payment_recurring.add_payment_recurring(
                             user_id, to.value, (first.value or "").strip(), cents,
-                            int(every.value or 0), unit.value)
+                            int(every.value or 0), unit.value, description.value or "")
                         payment_recurring.generate_due(user_id)  # a first date in the past is due now
                         message = "Recurring payment created."
                     else:
-                        shared_transactions.send_payment(user_id, to.value, cents)
+                        shared_transactions.send_payment(user_id, to.value, cents, description.value or "")
                         message = (f"Sent {rates.format_money(cents, ctx.base_currency)} "
                                    f"to {others[to.value]}.")
                 except DataError as exc:
                     components.notify_error(exc)
                     return
                 amount.value = None
+                description.value = ""
                 repeat.value = False  # back to a one-off payment; hides the repeat fields
                 ui.notify(message, type="positive")
                 refresh_all()
@@ -243,6 +245,8 @@ async def shared_page() -> None:
             to = ui.select(others, value=rule["payee_id"], label="Send to").classes("w-full")
             amount = ui.number(f"Amount ({ctx.base_currency})", value=rule["amount_cents"] / 100,
                                step=0.01, format="%.2f", min=0).classes("w-full")
+            description = ui.input("Description (optional)", value=rule["description"]) \
+                .props("maxlength=200").classes("w-full")
             next_date = ui.input("Next date", value=rule["next_date"]).props("type=date") \
                 .classes("w-full")
             with ui.row().classes("items-center gap-4"):
@@ -254,7 +258,7 @@ async def shared_page() -> None:
                 try:
                     payment_recurring.update_payment_recurring(
                         user_id, rule["id"], to.value, (next_date.value or "").strip(),
-                        _amount_cents(amount), int(every.value or 0), unit.value)
+                        _amount_cents(amount), int(every.value or 0), unit.value, description.value or "")
                     payment_recurring.generate_due(user_id)
                 except DataError as exc:
                     components.notify_error(exc)
@@ -306,6 +310,8 @@ async def shared_page() -> None:
                     with ui.column().classes("grow gap-0"):
                         ui.label(f"To {rule['payee_name']}" if mine else f"From {rule['payer_name']}") \
                             .classes("" if rule["active"] else "text-grey-6")
+                        if rule["description"]:
+                            ui.label(rule["description"]).classes("text-caption text-grey-7")
                         if mine and rule["last_error"]:
                             ui.label(f"Paused: {rule['last_error']}").classes("text-caption text-negative")
                     ui.label(_schedule_text(rule)).classes("w-36")
@@ -359,7 +365,8 @@ async def shared_page() -> None:
             whom = "you" if item["to_user_id"] == user_id else item["to_name"]
             return {
                 "key": f"p{item['id']}", "date": item["created_at"][:10],
-                "description": f"{who} paid {whom} {money(item['amount_cents'])}",
+                "description": f"{who} paid {whom} {money(item['amount_cents'])}"
+                               + (f": {item['description']}" if item["description"] else ""),
                 "total": money(item["amount_cents"]), "participants": f"Sent by {sender}",
                 "status": "Payment", "status_class": "text-grey-7",
                 "has_details": False, "can_delete": True,

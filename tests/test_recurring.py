@@ -71,7 +71,7 @@ def test_update_recurring(me, groceries, abc) -> None:
     assert (rule["description"], rule["amount_cents"], rule["every_n"], rule["unit"]) == \
         ("Bigger", -2000, 2, "week")
     assert rule["next_date"] == days_ago(-5) and rule["generated"] == 0
-    assert len(recurring.list_pending(me)) == 3                               # pending items untouched
+    assert len(recurring.list_pending(me)) == 4                               # pending items untouched
     raises(recurring.update_recurring, me, 99999, days_ago(1), -1, groceries, "x", 1, "day", contains="not found")
     raises(recurring.update_recurring, me, rule_id, days_ago(1), -1, groceries, "x", 0, "day", contains="whole number")
 
@@ -80,13 +80,13 @@ def test_update_recurring(me, groceries, abc) -> None:
 
 def test_generate_pending(me, groceries) -> None:
     make_rule(me, groceries, ago=3)
-    assert recurring.generate_pending(me) == 3
+    assert recurring.generate_pending(me) == 4
     pending = recurring.list_pending(me)
-    assert [p["due_date"] for p in pending] == [days_ago(3), days_ago(2), days_ago(1)]
+    assert [p["due_date"] for p in pending] == [days_ago(3), days_ago(2), days_ago(1), days_ago(0)]
     assert pending[0]["description"] == "Gym" and pending[0]["amount_cents"] == -1000
     assert recurring.generate_pending(me) == 0                                # nothing new
     rule = recurring.list_recurring(me)[0]
-    assert rule["generated"] == 3 and rule["next_date"] == days_ago(0)
+    assert rule["generated"] == 4 and rule["next_date"] == days_ago(-1)
 
 
 def test_generate_pending_weekly_inactive_and_future(me, groceries) -> None:
@@ -104,7 +104,7 @@ def test_stop_and_resume_skips_missed_dates(me, groceries) -> None:
     assert recurring.generate_pending(me) == 0
     recurring.set_recurring_active(me, rule_id, True)
     rule = recurring.list_recurring(me)[0]
-    assert rule["active"] == 1 and rule["generated"] == 5 and rule["next_date"] == days_ago(0)
+    assert rule["active"] == 1 and rule["generated"] == 6 and rule["next_date"] == days_ago(-1)
     assert recurring.generate_pending(me) == 0
     raises(recurring.set_recurring_active, me, 99999, True, contains="not found")
 
@@ -114,11 +114,12 @@ def test_stop_and_resume_skips_missed_dates(me, groceries) -> None:
 def test_accept_pending(me, groceries) -> None:
     make_rule(me, groceries, ago=2)
     recurring.generate_pending(me)
-    first, second = recurring.list_pending(me)
+    first, second, third = recurring.list_pending(me)
     recurring.accept_pending(me, first["id"])
     recurring.accept_pending(me, second["id"], amount_cents=-1500)           # bill came in different
+    recurring.accept_pending(me, third["id"])
     txns = transactions.list_transactions(me)
-    assert [(t["date"], t["amount_cents"]) for t in txns] == [(days_ago(1), -1500), (days_ago(2), -1000)]
+    assert [(t["date"], t["amount_cents"]) for t in txns] == [(days_ago(0), -1000), (days_ago(1), -1500), (days_ago(2), -1000)]
     assert recurring.list_pending(me) == []
     raises(recurring.accept_pending, me, first["id"], contains="no longer exists")
 
@@ -128,7 +129,7 @@ def test_accept_pending_rejects_a_bad_override(me, groceries, abc) -> None:
     recurring.generate_pending(me)
     item = recurring.list_pending(me)[0]
     raises(recurring.accept_pending, me, item["id"], 1500, contains="Income categories")
-    assert len(recurring.list_pending(me)) == 1 and transactions.transaction_count(me) == 0
+    assert len(recurring.list_pending(me)) == 2 and transactions.transaction_count(me) == 0
     other = abc[1]
     raises(recurring.accept_pending, other, item["id"], contains="no longer exists")
 
@@ -138,9 +139,9 @@ def test_reject_pending(me, groceries, abc) -> None:
     recurring.generate_pending(me)
     first = recurring.list_pending(me)[0]
     recurring.reject_pending(abc[1], first["id"])                             # someone else: no effect
-    assert len(recurring.list_pending(me)) == 2
+    assert len(recurring.list_pending(me)) == 3
     recurring.reject_pending(me, first["id"])
-    assert len(recurring.list_pending(me)) == 1
+    assert len(recurring.list_pending(me)) == 2
     assert transactions.transaction_count(me) == 0
 
 

@@ -487,8 +487,19 @@ def settle_balance(user_id: int, other_id: int, expected_cents: int) -> int:
         return int(cur.lastrowid)
 
 
+MAX_DESCRIPTION = 200
+
+def payment_description(text: str | None) -> str:
+    """Tidy an optional payment description (blank is fine); raises DataError if it is too long."""
+    text = str(text or "").strip()
+    if len(text) > MAX_DESCRIPTION:
+        raise DataError(f"Descriptions can be at most {MAX_DESCRIPTION} characters.")
+    return text
+
+
 def record_payment(
-    conn: sqlite3.Connection, payer_id: int, payee_id: int, amount_cents: int, created_at: str
+    conn: sqlite3.Connection, payer_id: int, payee_id: int, amount_cents: int, created_at: str,
+    description: str = "",
 ) -> int:
     """Insert a payment (a settlement of kind 'payment') on an open connection; return its id.
 
@@ -496,6 +507,7 @@ def record_payment(
     ``created_at``). The balance changes by exactly ``amount_cents``; paying more than is
     owed simply flips it.
     """
+    text = payment_description(description)
     if not _is_int(amount_cents) or amount_cents <= 0:
         raise DataError("The amount must be greater than zero.")
     if payer_id == payee_id:
@@ -505,21 +517,21 @@ def record_payment(
     if known != {payer_id, payee_id}:
         raise DataError("That user no longer exists.")
     cur = conn.execute(
-        "INSERT INTO settlements(from_user_id, to_user_id, amount_cents, settled_by, created_at, kind) "
-        "VALUES (?, ?, ?, ?, ?, 'payment')",
-        (payer_id, payee_id, amount_cents, payer_id, created_at),
+        "INSERT INTO settlements(from_user_id, to_user_id, amount_cents, settled_by, created_at, "
+        "kind, description) VALUES (?, ?, ?, ?, ?, 'payment', ?)",
+        (payer_id, payee_id, amount_cents, payer_id, created_at, text),
     )
     return int(cur.lastrowid)
 
 
-def send_payment(user_id: int, other_id: int, amount_cents: int) -> int:
+def send_payment(user_id: int, other_id: int, amount_cents: int, description: str = "") -> int:
     """Record that ``user_id`` sent ``amount_cents`` to ``other_id``; return the entry's id.
 
     Takes effect immediately, any positive amount. Either party can delete it later
     (``delete_settlement``), which brings the old balance back.
     """
     with connect() as conn:
-        return record_payment(conn, user_id, other_id, amount_cents, _now())
+        return record_payment(conn, user_id, other_id, amount_cents, _now(), description)
 
 
 def delete_settlement(user_id: int, settlement_id: int) -> None:
@@ -537,7 +549,7 @@ def list_settlements(user_id: int) -> list[dict[str, Any]]:
     """Settlements this user is part of, newest first, with names."""
     with connect() as conn:
         items = all_rows(conn.execute(
-            "SELECT id, from_user_id, to_user_id, amount_cents, settled_by, created_at, kind "
+            "SELECT id, from_user_id, to_user_id, amount_cents, settled_by, created_at, kind, description "
             "FROM settlements WHERE from_user_id = ? OR to_user_id = ? ORDER BY created_at DESC, id DESC",
             (user_id, user_id),
         ))

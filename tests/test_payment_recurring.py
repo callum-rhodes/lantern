@@ -119,13 +119,13 @@ def test_due_rule_records_payments_on_their_due_dates(abc) -> None:
     make_rule(a, b, ago=2)
     payment_recurring.generate_due(a)
     entries = shared_transactions.list_settlements(a)
-    assert [e["created_at"][:10] for e in entries] == [days_ago(1), days_ago(2)]
+    assert [e["created_at"][:10] for e in entries] == [days_ago(0), days_ago(1), days_ago(2)]
     assert all(e["kind"] == "payment" and e["from_user_id"] == a and e["settled_by"] == a
                for e in entries)
-    assert balance(a, b) == 2000
+    assert balance(a, b) == 3000
     payment_recurring.generate_due(a)                            # nothing new
-    assert len(shared_transactions.list_settlements(a)) == 2
-    assert payment_recurring.list_payment_recurring(a)[0]["next_date"] == days_ago(0)
+    assert len(shared_transactions.list_settlements(a)) == 3
+    assert payment_recurring.list_payment_recurring(a)[0]["next_date"] == days_ago(-1)
 
 
 def test_payee_can_trigger_and_nothing_doubles(abc) -> None:
@@ -154,7 +154,7 @@ def test_stop_and_resume_skips_missed_dates(abc) -> None:
     payment_recurring.set_payment_recurring_active(a, rule_id, False)
     payment_recurring.set_payment_recurring_active(a, rule_id, True)
     rule = payment_recurring.list_payment_recurring(a)[0]
-    assert rule["active"] == 1 and rule["generated"] == 5 and rule["next_date"] == days_ago(0)
+    assert rule["active"] == 1 and rule["generated"] == 6 and rule["next_date"] == days_ago(-1)
     payment_recurring.generate_due(a)
     assert shared_transactions.list_settlements(a) == []
     raises(payment_recurring.set_payment_recurring_active, b, rule_id, False, contains="not found")
@@ -167,13 +167,13 @@ def test_delete_keeps_recorded_payments(abc) -> None:
     raises(payment_recurring.delete_payment_recurring, b, rule_id, contains="not found")
     payment_recurring.delete_payment_recurring(a, rule_id)
     assert payment_recurring.list_payment_recurring(a) == []
-    assert len(shared_transactions.list_settlements(a)) == 2
+    assert len(shared_transactions.list_settlements(a)) == 3
     raises(payment_recurring.delete_payment_recurring, a, rule_id, contains="not found")
 
 
 def test_failure_pauses_then_resume_retries(abc) -> None:
     a, b, _ = abc
-    rule_id = make_rule(a, b, ago=1)
+    rule_id = make_rule(a, b, ago=0)
     with core.connect() as conn:                                  # simulate the payee's account going
         conn.execute("UPDATE payment_recurring SET payee_id = 99999 WHERE id = ?", (rule_id,))
     payment_recurring.generate_due(a)
@@ -183,7 +183,7 @@ def test_failure_pauses_then_resume_retries(abc) -> None:
     rule = payment_recurring.list_payment_recurring(a)[0]
     assert rule["active"] == 0 and "no longer exists" in rule["last_error"]
     assert shared_transactions.list_settlements(a) == []
-    payment_recurring.update_payment_recurring(a, rule_id, b, days_ago(1), 1000, 1, "day")
+    payment_recurring.update_payment_recurring(a, rule_id, b, days_ago(0), 1000, 1, "day")
     payment_recurring.set_payment_recurring_active(a, rule_id, True)   # retries the failed date
     payment_recurring.generate_due(a)
     assert payment_recurring.paused_notices(a) == []

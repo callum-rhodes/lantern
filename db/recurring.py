@@ -102,7 +102,7 @@ def set_recurring_active(user_id: int, rule_id: int, active: bool) -> None:
         generated = row["generated"]
         if active:
             start, today = date.fromisoformat(row["start_date"]), date.today()
-            while occurrence(start, row["every_n"], row["unit"], generated) < today:
+            while occurrence(start, row["every_n"], row["unit"], generated) <= today:
                 generated += 1
         conn.execute(
             "UPDATE recurring SET active = ?, generated = ? WHERE id = ?",
@@ -129,7 +129,7 @@ def generate_pending(user_id: int) -> int:
         ).fetchall()
         for rule in rules:
             start, i = date.fromisoformat(rule["start_date"]), rule["generated"]
-            while (due := occurrence(start, rule["every_n"], rule["unit"], i)) < today:
+            while (due := occurrence(start, rule["every_n"], rule["unit"], i)) <= today:
                 conn.execute(
                     "INSERT OR IGNORE INTO pending_transactions"
                     "(user_id, recurring_id, due_date, amount_cents, category_id, description) "

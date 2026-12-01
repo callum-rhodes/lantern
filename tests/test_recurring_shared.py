@@ -27,14 +27,14 @@ def days_ago(n: int) -> str:
 
 def test_due_rule_creates_splits(abc) -> None:
     a, b, _ = abc
-    shared_recurring.add_shared_recurring(a, days_ago(2), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, b))
+    shared_recurring.add_shared_recurring(a, days_ago(1), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, b))
     shared_recurring.generate_due(a)
     assert [t["amount_cents"] for t in transactions.list_transactions(a)] == [-2000, -2000]  # one per missed date
     assert len(shared_transactions.list_shared_pending(b)) == 2
     shared_recurring.generate_due(a)                                  # nothing new
     assert len(transactions.list_transactions(a)) == 2
     rule = shared_recurring.list_shared_recurring(a)[0]
-    assert rule["next_date"] == date.today().isoformat() and rule["participants"][0]["user_id"] == a
+    assert rule["next_date"] == days_ago(-1) and rule["participants"][0]["user_id"] == a
 
 
 def test_participant_can_trigger_and_nothing_doubles(abc) -> None:
@@ -53,7 +53,7 @@ def test_participant_can_trigger_and_nothing_doubles(abc) -> None:
 def test_failure_pauses_then_resume_retries(abc) -> None:
     a, b, c = abc
     rule_id = shared_recurring.add_shared_recurring(
-        a, days_ago(1), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, b))
+        a, days_ago(0), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, b))
     users.delete_user(b)
     shared_recurring.generate_due(a)
     notices = shared_recurring.paused_notices(a)
@@ -62,7 +62,7 @@ def test_failure_pauses_then_resume_retries(abc) -> None:
     assert rule["active"] == 0 and "no longer exists" in rule["last_error"]
     assert transactions.list_transactions(a) == []
     shared_recurring.update_shared_recurring(
-        a, rule_id, days_ago(1), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, c))
+        a, rule_id, days_ago(0), 4000, cat(a, "Groceries"), "Internet", 1, "day", people(a, c))
     shared_recurring.set_shared_recurring_active(a, rule_id, True)    # retries the failed date
     shared_recurring.generate_due(a)
     assert shared_recurring.paused_notices(a) == []

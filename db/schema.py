@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS settlements (
     settled_by   INTEGER NOT NULL,
     created_at   TEXT NOT NULL,
     kind         TEXT NOT NULL DEFAULT 'settle',  -- 'settle' (clears a balance) or 'payment'
+    description  TEXT NOT NULL DEFAULT '',        -- optional note on a payment
     CHECK (from_user_id <> to_user_id)
 );
 
@@ -160,6 +161,7 @@ CREATE TABLE IF NOT EXISTS payment_recurring (
     generated    INTEGER NOT NULL DEFAULT 0,
     active       INTEGER NOT NULL DEFAULT 1,
     last_error   TEXT,                    -- why the rule was paused, if it was
+    description  TEXT NOT NULL DEFAULT '',  -- copied onto every payment the rule records
     CHECK (payer_id <> payee_id)
 );
 """
@@ -188,6 +190,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     settlement_columns = {row["name"] for row in conn.execute("PRAGMA table_info(settlements)")}
     if "kind" not in settlement_columns:
         conn.execute("ALTER TABLE settlements ADD COLUMN kind TEXT NOT NULL DEFAULT 'settle'")
+    if "description" not in settlement_columns:
+        conn.execute("ALTER TABLE settlements ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    payment_rule_columns = {row["name"] for row in conn.execute("PRAGMA table_info(payment_recurring)")}
+    if "description" not in payment_rule_columns:
+        conn.execute("ALTER TABLE payment_recurring ADD COLUMN description TEXT NOT NULL DEFAULT ''")
 
     # Transactions filed directly on a top-level category move to its 'Other' subcategory.
     for row in conn.execute(

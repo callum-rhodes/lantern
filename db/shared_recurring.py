@@ -155,7 +155,7 @@ def set_shared_recurring_active(user_id: int, rule_id: int, active: bool) -> Non
         generated = row["generated"]
         if active and row["last_error"] is None:
             start, today = date.fromisoformat(row["start_date"]), date.today()
-            while recurring.occurrence(start, row["every_n"], row["unit"], generated) < today:
+            while recurring.occurrence(start, row["every_n"], row["unit"], generated) <= today:
                 generated += 1
         conn.execute(
             "UPDATE shared_recurring SET active = ?, generated = ?, last_error = NULL WHERE id = ?",
@@ -188,7 +188,7 @@ def _create_next(rule_id: int, today: date) -> bool:
         rule = conn.execute("SELECT * FROM shared_recurring WHERE id = ?", (rule_id,)).fetchone()
         due = recurring.occurrence(
             date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
-        if due >= today:
+        if due > today:
             return False
         people = all_rows(conn.execute(
             "SELECT user_id, paid_cents, owed_cents FROM shared_recurring_participants "
@@ -229,7 +229,7 @@ def generate_due(user_id: int) -> None:
     for rule in rules:
         first_due = recurring.occurrence(
             date.fromisoformat(rule["start_date"]), rule["every_n"], rule["unit"], rule["generated"])
-        if first_due >= today:
+        if first_due > today:
             continue  # nothing due, so don't take the write lock
         try:
             while _create_next(rule["id"], today):
